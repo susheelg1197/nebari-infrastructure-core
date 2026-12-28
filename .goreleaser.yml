@@ -128,12 +128,27 @@ release:
   draft: false
   prerelease: auto
   mode: replace
+  # Attach the installer to every release, so releases/latest/download/install.sh
+  # always serves the script that shipped with the latest release (nebari.dev/install.sh
+  # redirects there) instead of whatever is on main.
+  extra_files:
+    - glob: ./scripts/install.sh
   header: |
     ## Nebari Infrastructure Core {{ .Tag }}
 
     Release of Nebari Infrastructure Core (NIC) version {{ .Tag }}.
 
     ### Installation
+
+    #### Install script (Linux/macOS)
+    ```bash
+    curl -sfL https://github.com/nebari-dev/nebari-infrastructure-core/releases/download/{{ .Tag }}/install.sh | NIC_VERSION={{ .Tag }} sh
+    ```
+    The script is the copy attached to this release, and `NIC_VERSION` pins the
+    install to {{ .Tag }}, the release these notes describe. Change the location
+    with `INSTALL_DIR`; see the
+    [README](https://github.com/nebari-dev/nebari-infrastructure-core#install)
+    for the other options.
 
     #### Homebrew (macOS)
     ```bash

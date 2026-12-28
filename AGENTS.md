@@ -78,6 +78,16 @@ make pre-commit               # install the pre-commit hooks
 make pre-commit-run           # run the hooks across all files
 ```
 
+### Container Image Scanning
+
+```bash
+make images-list              # list the images NIC's manifests and charts render, who sets each, and where (needs network for chart repos)
+make images-scan              # render, inventory and scan the rendered images with Trivy, as CI does (needs trivy, jq)
+./scripts/test-image-scan.sh  # offline tests for scripts/image-scan.sh (stubs trivy; needs jq). Run after changing the script
+```
+
+NIC sets the image tag of its foundational Argo CD apps in its own values (`pkg/argocd/templates/values/<app>/base.yaml`) rather than inheriting chart defaults; a few images still come from upstream (see [docs/operations/image-pins.md](docs/operations/image-pins.md)). To bump one, follow that page: images that follow their chart change together with the chart's `targetRevision`, and `TestChartAppVersionMatchesImageTag` / `TestFoundationalImages_TagPinned` in `pkg/argocd` enforce it.
+
 ### Local Kind Cluster
 
 ```bash
@@ -113,6 +123,9 @@ cmd/nic/                # CLI entry point - thin wrapper: .env loading, telemetr
 
 cmd/docgen/              # Standalone tool: generates docs/reference/cli/ (from internal/cli.NewRootCmd())
                           # and docs/configuration/ (from provider config structs)
+
+cmd/imagepin/            # Dev tool: lists the images NIC's manifests and charts render (from argocd.WriteAllToGit plus
+                          # every chart it renders) for scanning; not imported by nic. See make images-*
 
 internal/
   └── cli/              # Cobra command tree; imported by cmd/nic (to run) and cmd/docgen (to introspect for docs)
@@ -178,7 +191,7 @@ type Provider interface {
 }
 ```
 
-`InfraSettings` describes Kubernetes-level capabilities the rest of NIC needs to know about. Current fields: `StorageClass`, `GatewayHostAddress`, `LoadBalancerAnnotations`, `KeycloakBasePath`, `HTTPSPort`, `EFSStorageClass`, `SupportsLocalGitOps`, `LonghornEnabled`.
+`InfraSettings` describes Kubernetes-level capabilities the rest of NIC needs to know about. Current fields: `StorageClass`, `GatewayHostAddress`, `LoadBalancerAnnotations`, `KeycloakBasePath`, `HTTPSPort`, `RWXStorageClass`, `SupportsLocalGitOps`, `LonghornEnabled`.
 
 Cluster-shaped branching anywhere outside the cluster provider package itself **must** go through `InfraSettings` - never `cfg.Cluster.ProviderName() == "..."` switches in CLI or library code. The same pattern is followed by `dnsprovider.DNSProvider`, and is intended to scale to certificate, git hosting, and installer categories.
 
@@ -399,6 +412,72 @@ if err != nil {
 
 Either way, a failure that can leave resources behind must surface in the exit code: `pkg/nic.Destroy` re-wraps the provider error with `%w` and emits `LevelWarning` instead of `LevelSuccess`, so a partial teardown never looks clean (#534).
 
+### Release Installer (`scripts/install.sh`)
+
+`scripts/install.sh` is a **published entry point**, not an internal helper: the
+README documents `curl ... /main/scripts/install.sh | sh`, pinned to `main`. Do
+not rename or move it, and do not merge a `main` that leaves it broken, or every
+in-flight one-liner breaks — there is no release gate between a squash-merge and
+every user running it. It is POSIX `sh` (not `bash`) because it is piped into
+arbitrary shells.
+
+It hand-reimplements facts from `.goreleaser.yml` and the release workflow that
+`goreleaser check` does not cross-check: the project name, the archive name
+template and format, the `amd64` -> `x86_64` rename, the checksum filename, the
+signature bundle suffix, the per-major cosign floor (also stated in
+`docs/operations/verifying-releases.md` and `README.md`), and the release
+workflow filename baked into its cosign identity. Changing either side without
+the other is caught by `scripts/check-installer-contract.sh`. The check greps
+source text, so it catches renames and reorderings but not a deletion that
+leaves the string behind in a comment — read the non-coverage list at the top of
+that script before relying on it.
+
+`scripts/test-installer.sh` covers the behaviour rather than the contract: it
+sources `install.sh` with `NIC_INSTALL_SH_SOURCE_ONLY=1`, stubs `fetch`/`cosign`/
+`gh`/`uname`, and asserts the authenticity decision table — which outcomes
+install and which abort — plus the cosign floor, the arch mapping and the
+parsing of `NIC_REQUIRE_SIGNATURE` and `NIC_EXPECTED_SHA256`. Both scripts run
+in the **`Test`** job because it is merge-blocking; a check that cannot stop a
+merge cannot back the promise above. The suite is offline, so it does not verify
+a real install or real cosign behaviour, and its `-n` parse checks cannot see
+bashisms (`[[` is a valid command name under dash). Add a case there when you
+change what the installer accepts.
+
+Authenticity handling has one rule worth keeping straight: the installer
+degrades to checksum-only **only** when no capable verifier is on the host (no
+cosign at the floor, no logged-in `gh` that has `gh attestation`), and
+`NIC_REQUIRE_SIGNATURE=1` turns even that into a stop. Once a verifier is present
+nothing degrades, for any tag: a missing, unfetchable or failing signature is
+fatal. Both verifiers pin the same exact certificate identity, the release
+workflow at `refs/tags/<tag>`. Never relax either to a workflow-only or regexp
+match (`gh`'s `--signer-workflow` is one): without the ref, an older signed
+release served under a newer tag verifies. That includes releases below
+`SIGNING_SINCE`, because "this release predates signing" is exactly what a
+forged release marked latest would claim; those install only against a digest
+the user pins with `NIC_EXPECTED_SHA256`.
+
+The same reasoning governs the failure *messages*, which is subtler and has
+regressed before. `NIC_EXPECTED_SHA256` is offered only where its premise holds —
+the release predates signing, or a fetch failed — and never where the server
+answered and the signature is absent or does not verify, or where `gh` finds no
+attestation (it cannot tell that apart from a substituted archive). A user
+following the advice there would copy the digest from the same release's
+`checksums.txt` and install the attacker's binary. `scripts/test-installer.sh`
+asserts this message by message.
+
+cosign verifies offline against a Sigstore trust root pinned by digest
+(`TRUSTED_ROOT_SHA256`) and served from `scripts/trusted-roots/<digest>.json` on
+`main`. The files there are **content-addressed: never edit or delete one**, or
+installers already saved by users stop working; to update the root, add a new
+file and move the pin. Update it when Sigstore rotates a key that the release
+workflow's signer uses, since a release signed under a key the pinned root lacks
+fails verification for every cosign user, with a message that reads as tampering.
+The `check-installer` job in `release.yml` installs each new release with main's
+installer and a signature required, so a rotation shows up there as a failed
+release run before users report it. Take the new root from cosign's TUF-verified cache (`cosign initialize`, then
+`~/.sigstore/root/tuf-repo-cdn.sigstore.dev/targets/trusted_root.json`), not from
+an unauthenticated download.
+
 ## Testing Strategy
 
 ### Unit Tests
@@ -422,6 +501,8 @@ Either way, a failure that can leave resources behind must surface in the exit c
 
 ## Important Conventions
 
+Contracts are documented in `docs/architecture/contracts.md`. Changing a contract updates that file in the same PR.
+
 ### Abstraction Boundaries
 
 **Critical:** Code must respect package boundaries.
@@ -430,7 +511,7 @@ Either way, a failure that can leave resources behind must surface in the exit c
 - **Provider implementations** do not import each other - they are independent.
 - **Config package** does not know about provider-specific types - it uses `map[string]any` with per-provider runtime unmarshaling.
 - Provider-specific types belong in their respective packages (e.g., `pkg/providers/cluster/aws/config.go`).
-- **Cluster-shaped capabilities flow through `InfraSettings`.** When the CLI or `pkg/argocd` needs to branch on a cluster-provider-specific capability (host-port gateway publishing, Keycloak context path, HTTPS port, local GitOps support, etc.), add a field to `InfraSettings` and set it in each provider's `InfraSettings()` method. Do not introduce `cfg.Cluster.ProviderName() == "..."` switches in CLI or library code - those become architectural debt that make adding a new provider require changes across the codebase. Existing examples: `GatewayHostAddress`, `StorageClass`, `KeycloakBasePath`, `HTTPSPort`, `EFSStorageClass`, `LoadBalancerAnnotations`, `SupportsLocalGitOps`.
+- **Cluster-shaped capabilities flow through `InfraSettings`.** When the CLI or `pkg/argocd` needs to branch on a cluster-provider-specific capability (host-port gateway publishing, Keycloak context path, HTTPS port, local GitOps support, etc.), add a field to `InfraSettings` and set it in each provider's `InfraSettings()` method. Do not introduce `cfg.Cluster.ProviderName() == "..."` switches in CLI or library code - those become architectural debt that make adding a new provider require changes across the codebase. Existing examples: `GatewayHostAddress`, `StorageClass`, `KeycloakBasePath`, `HTTPSPort`, `RWXStorageClass`, `LoadBalancerAnnotations`, `SupportsLocalGitOps`, `LonghornEnabled`, `KubeletDirectScrape`. See [ADR-0026](docs/adr/0026-provider-differences-reach-templates-as-infrasettings.md).
 
 **Why this matters:**
 - Adding a new provider should not require changes to CLI commands or the config package.

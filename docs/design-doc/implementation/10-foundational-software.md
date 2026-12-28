@@ -114,7 +114,7 @@ The Provider interface returns `InfraSettings` (see `pkg/providers/cluster/provi
 - **`KeycloakBasePath`** - `/auth` for the Codecentric keycloakx chart; empty for upstream/Bitnami Keycloak
 - **`HTTPSPort`** - Gateway HTTPS listener port (`443` normalized from `0`; can be overridden e.g. for local-dev on `8443`)
 - **`LoadBalancerAnnotations`** - applied to the Gateway's provisioned `LoadBalancer` Service
-- **`EFSStorageClass`** - name of the EFS-backed `StorageClass` if available (AWS-only)
+- **`RWXStorageClass`** - name of the NIC-managed ReadWriteMany `StorageClass` on a cloud-managed shared filesystem, if the config enables one (EFS on AWS, Azure Files over NFS on Azure)
 - **`SupportsLocalGitOps`** - whether `file://` GitOps repos are acceptable (`local` only)
 - **`LonghornEnabled`** - whether Longhorn (and its UI, OIDC client, and gateway route) is deployed by this provider
 
@@ -155,6 +155,11 @@ A first-class `nic status` / health-check subcommand does not exist today; that 
 
 ## 10.9 Versions
 
-Component versions are pinned in the individual template YAML files under `pkg/argocd/templates/apps/`. Search those files for `targetRevision:` and `version:` fields. The nebari-operator version is the chart `targetRevision` in `pkg/argocd/templates/apps/nebari-operator.yaml`.
+Versions are pinned in two places:
 
-Bumping a foundational version is a config change inside the template file plus an `argocd app sync` on the deployed cluster.
+- **Chart versions** are the `targetRevision:` fields in `pkg/argocd/templates/apps/*.yaml`.
+- **Image versions** are the `image` values in `pkg/argocd/templates/values/<app>/base.yaml`, plus the `image:`/`imageName:` fields in `pkg/argocd/templates/manifests/keycloak/*.yaml`. NIC sets these explicitly instead of inheriting each chart's default, so the version a cluster runs is the one reviewed here.
+
+For charts whose image version follows the chart (cert-manager, Envoy Gateway, trust-manager, the OpenTelemetry Collector, nebari-operator and the landing page), a bump changes both places in one change; `TestChartAppVersionMatchesImageTag` fails if they disagree. CloudNativePG, Keycloak and trust-manager's CA package (`defaultPackageImage`) are versioned apart from their charts. See [Bumping a pinned image](../../operations/image-pins.md) for the procedure.
+
+New clusters get a bump on their first `nic deploy`. On an existing cluster, run `nic deploy --regen-apps` so the GitOps repository is rewritten; Argo CD then syncs the change. A plain `nic deploy` skips manifest generation once the repository is bootstrapped.

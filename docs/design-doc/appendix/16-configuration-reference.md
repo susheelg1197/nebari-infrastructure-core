@@ -16,6 +16,7 @@ This is the authoritative reference for `nebari-config.yaml`.
 4. [Certificate](#4-certificate)
 5. [Trust Bundle](#5-trust-bundle)
 6. [Backups](#6-backups)
+- [6b. Keycloak](#6b-keycloak)
 7. [GitOps Repository](#7-gitops-repository)
 8. [Environment Variables](#8-environment-variables)
 
@@ -56,6 +57,9 @@ trust_bundle:                  # optional, enterprise CA bundle
 backups:                       # optional, off-cluster Longhorn backups
   longhorn:
     ...
+
+keycloak:                      # optional, the Keycloak NIC installs
+  log_successful_events: ...
 ```
 
 Anti-pattern: there is no top-level `provider:`, `version:`, `name:`, `kubernetes:`, `node_pools:`, `tls:`, `foundational_software:`, `images:`, or `features:` field. If older documentation shows those, it is out of date.
@@ -70,6 +74,7 @@ Anti-pattern: there is no top-level `provider:`, `version:`, `name:`, `kubernete
 | `certificate` | object | optional | `NebariConfig.Certificate` (`CertificateConfig`) |
 | `trust_bundle` | object | optional | `NebariConfig.TrustBundle` (`TrustBundleConfig`) |
 | `backups` | object | optional | `NebariConfig.Backups` (`BackupsConfig`) |
+| `keycloak` | object | optional | `NebariConfig.Keycloak` (`KeycloakConfig`) |
 
 ---
 
@@ -356,11 +361,19 @@ cluster:
 
     tags:
       Environment: development
+
+    # Optional ReadWriteMany StorageClass on Azure Files over NFS.
+    # files:
+    #   enabled: true
+    #   sku: PremiumV2_LRS                     # default | PremiumV2_ZRS | Premium_LRS | Premium_ZRS
+    #   storage_class_name: azurefile-nfs      # default
 ```
 
 Requires `AZURE_SUBSCRIPTION_ID`, which NIC maps to `ARM_SUBSCRIPTION_ID` for the child OpenTofu process. Remaining auth is resolved by `azidentity.DefaultAzureCredential` (env vars, workload identity, managed identity, then `az login`).
 
-The provider consumes the upstream `nebari-dev/aks-cluster/azurerm` registry module. It is currently pinned to a git branch ref while the Longhorn backup-container support is unreleased (see the `TODO(#431)` in `pkg/providers/cluster/azure/templates/main.tf`); it reverts to the registry source + pinned version once a release lands. State lives in an `azurerm` backend on a bootstrapped storage account.
+`files.enabled` creates a ReadWriteMany StorageClass backed by Azure Files over NFS, the Azure counterpart of `cluster.aws.efs`. The Azure Files CSI driver ships with AKS and creates a storage account in the node resource group and one file share per PersistentVolumeClaim, so NIC creates no storage resources itself and the shares are deleted with the cluster. NFS shares only accept traffic from the VNet, so NIC adds a `Microsoft.Storage` service endpoint to the node subnet it creates. With `existing_node_subnet_id`, the operator must add that endpoint to the subnet. The driver also reads the subnet each time it creates a share and adds the endpoint if it is missing, which needs Network Contributor on the subnet. The AKS module grants the cluster identity that role on every cluster, whether or not `files` is enabled. The PremiumV2 SKUs need `kubernetes_version` 1.35 or later, because AKS ships the CSI driver version that supports them from 1.35 on. Each share is billed for at least the SKU's minimum size (32 GiB for PremiumV2, 100 GiB for Premium), however small the claim.
+
+The provider consumes the upstream `nebari-dev/aks-cluster/azurerm` registry module at a pinned version (see `pkg/providers/cluster/azure/templates/main.tf`). State lives in an `azurerm` backend on a bootstrapped storage account.
 
 ### 2.6 `cluster.gcp` (stub)
 
@@ -527,6 +540,29 @@ Validation rules that will reject a config at `nic validate`:
 - `create_bucket` requires a provider with a Terraform module (`aws`, `azure`) and cannot be combined with `endpoint`. `create_container` requires the `azure` provider and likewise rejects `endpoint`.
 
 What NIC provisions: the `longhorn-backup-credentials` Secret in `longhorn-system`, two RecurringJobs (`default-hourly-snapshot`, `default-daily-backup`), the BackupTarget and default, and the `allow-recurring-job-while-volume-detached` cluster Setting. That setting defaults to `true` here rather than Longhorn's stock `false`, because JupyterHub user PVCs detach when servers idle out and would otherwise be skipped silently at the cron tick.
+
+---
+
+## 6b. Keycloak
+
+Defined by `KeycloakConfig` in `pkg/config/keycloak.go`. Settings for the Keycloak that NIC installs.
+
+```yaml
+keycloak:
+  log_successful_events: true                  # default: false
+```
+
+Keycloak logs failed events at `warn` with or without this option. It logs successful events at `debug`, so they don't appear in the logs. `log_successful_events: true` raises them to `info` by setting `KC_SPI_EVENTS_LISTENER__JBOSS_LOGGING__SUCCESS_LEVEL` on the Keycloak pod.
+
+Before you turn it on:
+
+- The lines include usernames (e-mail addresses with Google sign-in) and IP addresses.
+- They go to the cluster's ordinary logs. Anyone who can read those logs sees them.
+- Every successful event is logged, not only sign-ins: token refreshes and admin changes too.
+
+An existing cluster picks up a change, on or off, only with `nic deploy --regen-apps`. A plain `nic deploy` leaves the GitOps repository as it is. Argo CD then restarts Keycloak with the new setting. Keycloak runs one replica, so nobody can sign in until it is back.
+
+A [value overlay](../../helm-value-overlays.md) that sets `extraEnv` replaces the whole list, this setting included, so it has to carry the variable itself.
 
 ---
 

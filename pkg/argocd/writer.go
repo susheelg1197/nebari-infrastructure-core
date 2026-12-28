@@ -103,6 +103,11 @@ type TemplateData struct {
 	// in-cluster DNS rule and the rendered service cannot drift.
 	GatewayServiceName string
 
+	// KubeletDirectScrape, when true, has the OpenTelemetry collector scrape
+	// each kubelet at the node IP on port 10250 instead of through the
+	// API-server proxy.
+	KubeletDirectScrape bool
+
 	// TrustBundlePEM is the raw PEM of the org CA, rendered inline into the
 	// trust-manager Bundle. Empty when no trust_bundle is configured.
 	TrustBundlePEM string
@@ -125,6 +130,7 @@ type TemplateData struct {
 	KeycloakAdminSecretName      string // Name of the Kubernetes secret containing Keycloak admin credentials
 	KeycloakAdminSecretNamespace string // Namespace of the Kubernetes secret containing Keycloak admin credentials
 	KeycloakAdminPasswordKey     string // Key within the admin credentials secret holding the master-realm admin password
+	KeycloakLogSuccessfulEvents  bool   // Log successful Keycloak events (keycloak.log_successful_events)
 	RealmAdminSecretName         string // Name of the Kubernetes secret containing the nebari-realm admin credentials
 	RealmAdminPasswordKey        string // Key within the realm admin credentials secret holding the password
 
@@ -168,6 +174,7 @@ func NewTemplateData(cfg *config.NebariConfig, src repository.Source, settings c
 		StorageClass:            settings.StorageClass,
 		HTTPSPort:               httpsPort,
 		GatewayHostAddress:      settings.GatewayHostAddress,
+		KubeletDirectScrape:     settings.KubeletDirectScrape,
 		GatewayHTTPNodePort:     cluster.GatewayHTTPNodePort,
 		GatewayHTTPSNodePort:    cluster.GatewayHTTPSNodePort,
 		GatewayServiceName:      cluster.GatewayServiceName,
@@ -186,6 +193,7 @@ func NewTemplateData(cfg *config.NebariConfig, src repository.Source, settings c
 		KeycloakAdminSecretName:      KeycloakDefaultAdminSecretName,
 		KeycloakAdminSecretNamespace: KeycloakDefaultNamespace,
 		KeycloakAdminPasswordKey:     KeycloakAdminPasswordKey,
+		KeycloakLogSuccessfulEvents:  cfg.Keycloak.LogSuccessfulEventsEnabled(),
 		RealmAdminSecretName:         NebariRealmAdminSecretName,
 		RealmAdminPasswordKey:        NebariRealmAdminPasswordKey,
 	}

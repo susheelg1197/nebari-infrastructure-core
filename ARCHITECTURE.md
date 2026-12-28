@@ -18,6 +18,7 @@ This document provides a comprehensive map of the nebari-infrastructure-core cod
 ```
 nebari-infrastructure-core/
 ├── cmd/nic/              # CLI application entry point
+├── cmd/imagepin/         # Dev tool: lists the images NIC's manifests and charts render, for scanning (not imported by nic)
 ├── pkg/                  # Reusable library packages
 │   ├── providers/        # Provider implementations
 │   │   ├── cluster/      # Cloud/cluster provider implementations
@@ -30,7 +31,7 @@ nebari-infrastructure-core/
 ├── docs/                 # Comprehensive design documentation
 ├── examples/             # Sample configuration files
 ├── .github/              # GitHub Actions CI/CD workflows
-└── scripts/              # Development and testing scripts
+└── scripts/              # Dev and CI scripts, plus the published install.sh
 ```
 
 ## Command Line Interface (cmd/nic/)
@@ -443,13 +444,22 @@ defer cleanup()
 | `.github/workflows/publish-starters.yml` | Publishes the starter workspaces to quay.io once the channel carries the release; fired by `release.yml` and retried on a cron |
 | `.github/workflows/starters.yml` | Validates the generated starter workspaces on PRs |
 | `.github/workflows/deployment-tests.yml` | Real-cloud deploy tests, one job per provider |
+| `.github/workflows/image-security.yml` | Lists the images NIC's manifests and charts render and scans them with Trivy, nightly and on PRs that touch pkg/, cmd/imagepin, the scan script, go.mod/go.sum or the workflow; report-only |
 
 ### Scripts
 
 | Location | Purpose |
 |----------|---------|
-| `scripts/build.sh` | Multi-platform build script |
-| `scripts/install-tools.sh` | Installs golangci-lint and other dev tools |
+| `scripts/install.sh` | **Published** `curl \| sh` installer for the released `nic` binary. Its URL is a public contract — see [AGENTS.md](AGENTS.md) before renaming or moving it |
+| `scripts/check-installer-contract.sh` | Fails CI when `install.sh` drifts from the release facts it hand-reimplements from `.goreleaser.yml` |
+| `scripts/test-installer.sh` | Offline tests for `install.sh`: the authenticity decision table, the cosign floor, the arch mapping, and the shells it must parse under |
+| `scripts/trusted-roots/` | Sigstore trust roots `install.sh` verifies against offline, named by their SHA-256. Content-addressed: add, never edit or delete |
+| `scripts/check-action-pins.sh` | Fails CI on unpinned GitHub Actions or a floating GoReleaser version |
+| `scripts/govulncheck-gate.sh` | Fails CI on vulnerabilities that have a fix available |
+| `scripts/pre-commit-tofu-lock.sh` | Keeps the OpenTofu lockfile in step with the embedded templates |
+| `scripts/verify-tls-proxy.sh` | Checks a deployment behind a TLS-inspecting corporate proxy |
+| `scripts/image-scan.sh` | Generates SBOMs and Trivy findings for every image in an `imagepin` inventory; used by `image-security.yml` and `make images-scan` |
+| `scripts/test-image-scan.sh` | Offline tests for `image-scan.sh` with a stubbed `trivy`: inventory checks, the one-time database download, platform gaps, retries, failures, and the not-assessable markers |
 
 ## Key Architectural Principles
 
